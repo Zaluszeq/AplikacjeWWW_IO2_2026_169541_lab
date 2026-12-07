@@ -2,7 +2,7 @@ from rest_framework import serializers
 from django.utils import timezone
 from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
-from .models import Category, Tag, Event, OrganizerProfile, Ticket
+from .models import Category, Tag, Event, OrganizerProfile, Ticket, EventReview
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 class EventSerializer(serializers.Serializer):
@@ -308,3 +308,23 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             'email': self.user.email,
         }
         return data
+
+class EventReviewSerializer(serializers.ModelSerializer):
+    event_title = serializers.ReadOnlyField(source='event.title')
+    user_username = serializers.ReadOnlyField(source='user.username')
+
+    class Meta:
+        model = EventReview
+        fields = ['id', 'event', 'event_title', 'user_username', 'rating', 'comment', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def validate_event(self, event):
+        request = self.context.get('request')
+        user = request.user if request else None
+        if user and user.is_authenticated:
+            qs = EventReview.objects.filter(event=event, user=user)
+            if self.instance is not None:
+                qs = qs.exclude(pk=self.instance.pk)
+            if qs.exists():
+                raise serializers.ValidationError("Dodałeś już recenzję do tego wydarzenia.")
+        return event

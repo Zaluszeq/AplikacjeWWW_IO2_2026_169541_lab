@@ -1,14 +1,23 @@
-from rest_framework import viewsets, status
+from django.db.models import Q
+from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticatedOrReadOnly, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from datetime import timedelta
 from django.utils import timezone
 from django.shortcuts import get_object_or_404
-from .models import Category, Event, Tag, Ticket
+from .models import Category, Event, Tag, Ticket, EventReview
 from .serializers import (
     CategorySerializer, TagSerializer,
-    EventModelSerializer, EventListSerializer, TicketSerializer
+    EventModelSerializer, EventListSerializer, TicketSerializer,
+    EventReviewSerializer
+)
+from .permissions import (
+    IsAdminOrReadOnly,
+    IsOrganizerOrReadOnly,
+    IsTicketOwnerOrEventOrganizer,
+    IsReviewAuthorOrReadOnly,
+    HasConfirmedTicketForEvent,
 )
 
 class CategoryViewSet(viewsets.ModelViewSet):
@@ -17,6 +26,7 @@ class CategoryViewSet(viewsets.ModelViewSet):
     """
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
+    permission_classes = [IsAdminOrReadOnly]
 
     def destroy(self, request, *args, **kwargs):
         """Blokada usunięcia kategorii, która posiada przypisane wydarzenia."""
@@ -40,6 +50,7 @@ class CategoryViewSet(viewsets.ModelViewSet):
 class TagViewSet(viewsets.ModelViewSet):
     queryset = Tag.objects.all()
     serializer_class = TagSerializer
+    permission_classes = [IsAdminOrReadOnly]
 
     @action(detail=True, methods=['get'])
     def events(self, request, pk=None):
@@ -53,8 +64,24 @@ class EventViewSet(viewsets.ModelViewSet):
     Kompletny zestaw operacji CRUD dla wydarzeń z dynamicznym wyborem serializatora
     oraz niestandardowymi akcjami biznesowymi.
     """
-    queryset = Event.objects.select_related('category', 'organizer').prefetch_related('tags').all()
-    permission_classes = [IsAuthenticatedOrReadOnly]
+    def get_queryset(self):
+        base_qs = Event.objects.select_related('category', 'organizer').prefetch_related('tags')
+        user = self.request.user
+
+        if user.is_authenticated and user.is_staff:
+            return base_qs.all()
+        if user.is_authenticated:
+            return base_qs.filter(Q(is_published=True) | Q(organizer=user))
+        return base_qs.filter(is_published=True)
+
+    def get_permissions(self):
+        if self.action in ['list', 'retrieve', 'upcoming', 'free_events']:
+            permission_classes = [permissions.AllowAny]
+        elif self.action in ['create', 'my_organized']:
+            permission_classes = [permissions.IsAuthenticated]
+        else:
+            permission_classes = [permissions.IsAuthenticated, IsOrganizerOrReadOnly]
+        return [permission() for permission in permission_classes]
 
     def get_serializer_class(self):
         """
@@ -149,12 +176,87 @@ class TicketViewSet(viewsets.ModelViewSet):
     Endpoint biletów bieżącego użytkownika.
     """
     serializer_class = TicketSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsTicketOwnerOrEventOrganizer]
 
     def get_queryset(self):
-        return Ticket.objects.filter(
-            user=self.request.user
-        ).select_related('event', 'user')
+        user = self.request.user
+        base_qs = Ticket.objects.select_related('event', 'event__organizer', 'user')
+        if user.is_staff:
+            return base_qs.all()
+        return base_qs.filter(Q(user=user) | Q(event__organizer=user))
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)
+
+    def destroy(self, request, *args, **kwargs):
+        return Response(
+            {"error": "Fizyczne usuwanie biletów jest zablokowane. Użyj akcji /cancel/."},
+            status=status.HTTP_405_METHOD_NOT_ALLOWED
+        )
+
+    @action(detail=True, methods=['post'])
+    def check_in(self, request, pk=None):
+        ticket = self.get_object()
+
+        if not (ticket.event.organizer == request.user or request.user.is_staff):
+            return Response(
+                {"error": "Tylko organizator wydarzenia może zweryfikować bilet na wejściu."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        if ticket.status == 'used':
+            return Response(
+                {"error": "Bilet został już wykorzystany na wejściu."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if ticket.status == 'cancelled':
+            return Response(
+                {"error": "Nie można zweryfikować anulowanego biletu."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        ticket.status = 'used'
+        ticket.save(update_fields=['status'])
+        serializer = self.get_serializer(ticket)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        ticket = self.get_object()
+
+        if not (ticket.user == request.user or request.user.is_staff):
+            return Response(
+                {"error": "Tylko właściciel biletu może go anulować."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        if ticket.event.date <= timezone.now() + timedelta(hours=24):
+            return Response(
+                {"error": "Nie można anulować biletu na mniej niż 24 godziny przed rozpoczęciem wydarzenia."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        ticket.status = 'cancelled'
+        ticket.save(update_fields=['status'])
+        serializer = self.get_serializer(ticket)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+class EventReviewViewSet(viewsets.ModelViewSet):
+    queryset = EventReview.objects.select_related('event', 'user')
+    serializer_class = EventReviewSerializer
+    permission_classes = [
+        permissions.IsAuthenticatedOrReadOnly,
+        IsReviewAuthorOrReadOnly,
+        HasConfirmedTicketForEvent,
+    ]
+
+    def get_queryset(self):
+        qs = EventReview.objects.select_related('event', 'user')
+        event_id = self.request.query_params.get('event')
+        if event_id:
+            qs = qs.filter(event_id=event_id)
+        return qs
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
