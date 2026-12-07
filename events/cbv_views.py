@@ -6,7 +6,9 @@ from django.utils import timezone
 from django.db.models import Avg
 from .models import Event, Category, Tag
 from .serializers import EventModelSerializer, EventListSerializer
-
+from django.contrib.auth.models import User
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from .serializers import UserRegistrationSerializer, CurrentUserSerializer, ChangePasswordSerializer
 
 # --- PODEJŚCIE 1: Klasa bazowa APIView ---
 class EventListAPIView(APIView):
@@ -63,3 +65,27 @@ class PlatformSummaryAPIView(APIView):
             "tags_count": Tag.objects.count(),
             "average_ticket_price": average_ticket_price,
         }, status=status.HTTP_200_OK)
+
+class UserRegisterView(generics.CreateAPIView):
+    """Publiczny endpoint rejestracji nowych użytkowników."""
+    queryset = User.objects.all()
+    serializer_class = UserRegistrationSerializer
+    permission_classes = [AllowAny]
+
+class CurrentUserProfileView(generics.RetrieveUpdateAPIView):
+    serializer_class = CurrentUserSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_object(self):
+        return self.request.user
+
+class ChangePasswordView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = ChangePasswordSerializer(data=request.data, context={'request': request})
+        if serializer.is_valid():
+            request.user.set_password(serializer.validated_data['new_password'])
+            request.user.save()
+            return Response({"message": "Hasło zostało pomyślnie zmienione."}, status=status.HTTP_200_OK)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)

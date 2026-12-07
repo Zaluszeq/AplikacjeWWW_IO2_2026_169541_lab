@@ -1,12 +1,15 @@
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.permissions import IsAuthenticatedOrReadOnly, IsAuthenticated
 from datetime import timedelta
 from django.utils import timezone
 from django.shortcuts import get_object_or_404
-from .models import Category, Event, Tag
-from .serializers import CategorySerializer, EventModelSerializer, EventListSerializer, TagSerializer
-
+from .models import Category, Event, Tag, Ticket
+from .serializers import (
+    CategorySerializer, TagSerializer,
+    EventModelSerializer, EventListSerializer, TicketSerializer
+)
 
 class CategoryViewSet(viewsets.ModelViewSet):
     """
@@ -51,6 +54,7 @@ class EventViewSet(viewsets.ModelViewSet):
     oraz niestandardowymi akcjami biznesowymi.
     """
     queryset = Event.objects.select_related('category', 'organizer').prefetch_related('tags').all()
+    permission_classes = [IsAuthenticatedOrReadOnly]
 
     def get_serializer_class(self):
         """
@@ -60,6 +64,10 @@ class EventViewSet(viewsets.ModelViewSet):
         if self.action in ['list', 'upcoming', 'free_events']:
             return EventListSerializer
         return EventModelSerializer
+
+    def perform_create(self, serializer):
+        """Automatyczne powiązanie tworzonego wydarzenia z zalogowanym użytkownikiem."""
+        serializer.save(organizer=self.request.user)
 
     # Niestandardowa akcja dla kolekcji: GET /events/api/v1/events/upcoming/
     @action(detail=False, methods=['get'])
@@ -107,6 +115,16 @@ class EventViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(free, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+    @action(detail=False, methods=['get'], permission_classes=[IsAuthenticated])
+    def my_organized(self, request):
+        events = self.get_queryset().filter(organizer=request.user).order_by('-date')
+
+        if request.query_params.get('is_published', '').lower() == 'false':
+            events = events.filter(is_published=False)
+
+        serializer = EventListSerializer(events, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=['post'])
     def duplicate(self, request, pk=None):
         original = self.get_object()
@@ -114,7 +132,7 @@ class EventViewSet(viewsets.ModelViewSet):
             title=f"{original.title} (Kopia)",
             slug=f"{original.slug}-kopia-{int(timezone.now().timestamp())}",
             category=original.category,
-            organizer=original.organizer,
+            organizer=request.user,
             description=original.description,
             location=original.location,
             date=original.date + timedelta(days=7),
@@ -125,3 +143,18 @@ class EventViewSet(viewsets.ModelViewSet):
         new_event.tags.set(original.tags.all())
         serializer = EventModelSerializer(new_event)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+class TicketViewSet(viewsets.ModelViewSet):
+    """
+    Endpoint biletów bieżącego użytkownika.
+    """
+    serializer_class = TicketSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return Ticket.objects.filter(
+            user=self.request.user
+        ).select_related('event', 'user')
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)

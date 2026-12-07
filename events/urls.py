@@ -1,7 +1,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from . import views, cbv_views
-from .viewsets import CategoryViewSet, EventViewSet, TagViewSet
+from .viewsets import CategoryViewSet, EventViewSet, TagViewSet, TicketViewSet
 
 app_name = 'events'
 
@@ -9,6 +9,7 @@ router = DefaultRouter()
 router.register(r'categories', CategoryViewSet, basename='category')
 router.register(r'events', EventViewSet, basename='event')
 router.register(r'tags', TagViewSet, basename='tag')
+router.register(r'tickets', TicketViewSet, basename='ticket')
 
 urlpatterns = [
     # 1. Tradycyjne widoki HTML (MVT) z Lab 3
@@ -24,4 +25,7 @@ urlpatterns = [
     # 3. Profesjonalne REST API oparte na ViewSets i Routerze osadzone pod prefiksem wersji v1
     # Wszystkie trasy z routera otrzymują tu prefiks 'api/v1/' -> np. /events/api/v1/events/
     path('api/v1/', include(router.urls)),
+    path('api/register/', cbv_views.UserRegisterView.as_view(), name='api-register'),
+    path('api/me/', cbv_views.CurrentUserProfileView.as_view(), name='api-me'),
+    path('api/change-password/', cbv_views.ChangePasswordView.as_view(), name='api-change-password'),
 ]

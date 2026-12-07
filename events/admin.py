@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Category, Tag, Event
+from .models import Category, Tag, Event, OrganizerProfile, Ticket
 
 
 @admin.register(Tag)
@@ -39,3 +39,16 @@ class EventAdmin(admin.ModelAdmin):
             'fields': ('location', 'date', 'capacity', 'price', 'is_published')
         }),
     )
+
+@admin.register(OrganizerProfile)
+class OrganizerProfileAdmin(admin.ModelAdmin):
+    list_display = ('user', 'company_name', 'is_verified')
+    search_fields = ('user__username', 'company_name')
+    list_filter = ('is_verified',)
+
+
+@admin.register(Ticket)
+class TicketAdmin(admin.ModelAdmin):
+    list_display = ('ticket_code', 'event', 'user', 'status', 'purchased_at')
+    list_filter = ('status',)
+    search_fields = ('ticket_code', 'event__title', 'user__username')
